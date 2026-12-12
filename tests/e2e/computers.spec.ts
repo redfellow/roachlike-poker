@@ -76,6 +76,50 @@ test("first-turn guidance defaults on and its dismissal survives reload", async 
 	await expect(tutorial).toBeHidden();
 });
 
+test("a game in play runs no fast clock that re-renders the table", async function ({ page, request }) {
+	await page.addInitScript(function () {
+		const live = new Map<number, number>();
+		const set = window.setInterval.bind(window);
+		const clear = window.clearInterval.bind(window);
+		window.setInterval = function (handler: TimerHandler, delay?: number, ...args: unknown[]): number {
+			const id = set(handler, delay, ...args);
+			live.set(id, Number(delay ?? 0));
+			return id;
+		} as typeof window.setInterval;
+		window.clearInterval = function (id?: number): void {
+			if (id !== undefined) { live.delete(id); }
+			clear(id);
+		} as typeof window.clearInterval;
+		Object.assign(window, { liveIntervalDelays: function () { return [...live.values()]; } });
+	});
+	await createSoloTable(page, request, 2);
+	await expect(page.locator(".hand-card").first()).toBeVisible();
+	await page.waitForTimeout(500);
+	const delays = await page.evaluate(() => (window as unknown as { liveIntervalDelays: () => number[] }).liveIntervalDelays());
+	expect(delays.filter(delay => delay < 1000)).toEqual([]);
+});
+
+test("a spectator may request an idle player's seat once the prompt is a minute old", async function ({ browser, page, request }) {
+	await createSoloTable(page, request, 2);
+	const host = page.locator(".seat--active").filter({ hasText: "Testaaja 2" });
+	await expect(host).toBeVisible();
+	const spectatorContext = await browser.newContext();
+	try {
+		const spectator = await spectatorContext.newPage();
+		await spectator.clock.install();
+		await spectator.goto(page.url());
+		await spectator.getByLabel("Millä nimellä sinua kirotaan?").fill("Katsoja");
+		await spectator.getByRole("button", { name: "Liity pöytään" }).click();
+		const idleSeat = spectator.locator(".seat--active").filter({ hasText: "Testaaja 2" });
+		await expect(idleSeat).toBeVisible();
+		await spectator.clock.runFor(2000);
+		await expect(spectator.getByRole("button", { name: "Pyydä paikkaa" })).toHaveCount(0);
+		await spectator.clock.fastForward(61000);
+		await expect(idleSeat.getByRole("button", { name: "Pyydä paikkaa" })).toBeVisible();
+	}
+	finally { await spectatorContext.close(); }
+});
+
 for (const seatCount of [2, 3, 6]) {
 	test(`solo game completes with ${seatCount} seats`, async function ({ page, request }) {
 		test.setTimeout(180000);
