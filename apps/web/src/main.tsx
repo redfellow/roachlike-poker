@@ -29,6 +29,7 @@ const COUNTDOWN_VARIANT = "/audio/countdown-01.mp3";
 const RESPONSE_PROMPT_VARIANT = "/audio/claim-intro-01.mp3";
 const DEFAULT_SOUND_LEVEL = 100;
 const MAX_HAND_STACK_LAYERS = 4;
+const AFK_AFTER_MS = 60000;
 
 function playSound(source: string, base: number, level: number): void {
 	if (level <= 0) { return; }
@@ -296,17 +297,28 @@ function Session({ roomId, name, soundLevel, setSoundLevel, returnToJoin }: { ro
 	const [focusMode, setFocusMode] = usePreference("torakka:focus-mode", false);
 	const countdownSoundSecond = useRef<number | null>(null);
 	useEffect(function () { if (state) { document.title = themeFor(state.theme).brand.documentTitle; } }, [state?.theme.id, state?.theme.version]);
+	// A tick re-renders the whole room, so the clock runs only while the lobby countdown is shown.
+	const countdownAt = state && !state.game ? state.countdownAt : null;
+	const counting = countdownAt !== null;
+	const [clockRunning, setClockRunning] = useState(counting);
+	if (clockRunning !== counting) {
+		// Catch the stopped clock up before this render commits, so the countdown never shows or sounds a stale second.
+		setClockRunning(counting);
+		if (counting) { setTime(Date.now()); }
+	}
 	useEffect(function () {
-		const timer = setInterval(() => setTime(Date.now()), 250); return function () { clearInterval(timer); };
-	}, []);
+		if (!counting) { return undefined; }
+		const timer = setInterval(() => setTime(Date.now()), 250);
+		return function () { clearInterval(timer); };
+	}, [counting]);
 	useEffect(function () {
-		if (soundLevel <= 0 || !state?.countdownAt || reduced) { countdownSoundSecond.current = null; return; }
-		const nextSecond = Math.max(1, Math.ceil((state.countdownAt - time) / 1000));
+		if (soundLevel <= 0 || countdownAt === null || reduced) { countdownSoundSecond.current = null; return; }
+		const nextSecond = Math.max(1, Math.ceil((countdownAt - time) / 1000));
 		if (countdownSoundSecond.current !== nextSecond) {
 			countdownSoundSecond.current = nextSecond;
 			playSound(COUNTDOWN_VARIANT, 0.5, soundLevel);
 		}
-	}, [soundLevel, reduced, state?.countdownAt, time]);
+	}, [soundLevel, reduced, countdownAt, time]);
 	useEffect(function () {
 		const socket = io(); socketRef.current = socket;
 		socket.on("connect", function () {
@@ -372,14 +384,14 @@ function Session({ roomId, name, soundLevel, setSoundLevel, returnToJoin }: { ro
 				{!game && <button className="text-button text-button--danger" disabled={busy || !connected} onClick={function () { askConfirmation(FI.lobby.leaveConfirm, function () { void command({ kind: "leave-table" }); }); }}>{FI.lobby.leaveTable}</button>}
 				{state.countdownAt !== null && <div className="countdown" role="status"><strong>{Math.max(1, Math.ceil((state.countdownAt - time) / 1000))}</strong><span>{FI.lobby.countdown}</span></div>}
 				<div className="lobby__spectators"><h2>{FI.lobby.spectatorsHeading}</h2>{state.members.filter(m => !m.seated).length ? <div className="lobby__players">{state.members.filter(m => !m.seated).map(m => <div className="lobby-player" key={m.id}><Avatar icon={m.icon} gentleman={gentleman} /><span><strong>{m.name}{m.id === state.me ? FI.lobby.self : ""}</strong><small>{!m.online ? FI.lobby.offline : FI.lobby.readyState}</small></span></div>)}</div> : <p>{FI.lobby.spectatorsEmpty}</p>}</div>
-			</section><aside className="lobby__aside"><ThemeSelector selected={theme} host={host} locked={state.countdownAt !== null} busy={busy || !connected} select={id => void command({ kind: "set-theme", themeId: id })} /><LobbyCardPreview theme={theme} /><h3>{FI.common.settings}</h3>{host && <label className="check"><input type="checkbox" checked={state.open} disabled={busy || !connected} onChange={event => void command({ kind: "set-open", open: event.target.checked })} /> {FI.lobby.openRoom}</label>}<label className="check"><input type="checkbox" checked={guided} onChange={e => setGuided(e.target.checked)} /> {FI.lobby.guide}</label><label className="check"><input type="checkbox" checked={reduced} onChange={e => setReduced(e.target.checked)} /> {FI.common.reducedMotion}</label><p className="fineprint">{host ? FI.lobby.openRoomNote : FI.lobby.preferencesNote}</p><p className="fineprint">{FI.lobby.spectators(state.members.filter(m => !m.seated).length)}</p></aside></main> : <Table key={game.id} state={state} command={command} busy={busy || !connected || Boolean(state.waitingSeatId)} soundLevel={soundLevel} reduced={reduced} guided={guided} time={time} />}</div>
+			</section><aside className="lobby__aside"><ThemeSelector selected={theme} host={host} locked={state.countdownAt !== null} busy={busy || !connected} select={id => void command({ kind: "set-theme", themeId: id })} /><LobbyCardPreview theme={theme} /><h3>{FI.common.settings}</h3>{host && <label className="check"><input type="checkbox" checked={state.open} disabled={busy || !connected} onChange={event => void command({ kind: "set-open", open: event.target.checked })} /> {FI.lobby.openRoom}</label>}<label className="check"><input type="checkbox" checked={guided} onChange={e => setGuided(e.target.checked)} /> {FI.lobby.guide}</label><label className="check"><input type="checkbox" checked={reduced} onChange={e => setReduced(e.target.checked)} /> {FI.common.reducedMotion}</label><p className="fineprint">{host ? FI.lobby.openRoomNote : FI.lobby.preferencesNote}</p><p className="fineprint">{FI.lobby.spectators(state.members.filter(m => !m.seated).length)}</p></aside></main> : <Table key={game.id} state={state} command={command} busy={busy || !connected || Boolean(state.waitingSeatId)} soundLevel={soundLevel} reduced={reduced} guided={guided} />}</div>
 		<footer className="app__footer"><span aria-live="polite">{state.notice}</span><span>{theme.name.toLocaleUpperCase("fi")}</span></footer>
 		{rules && <Modal close={() => setRules(false)}><Rules theme={theme} /><label className="check"><input type="checkbox" checked={reduced} onChange={e => setReduced(e.target.checked)} /> {FI.common.reducedMotion}</label></Modal>}
 		{history && <Modal close={() => setHistory(false)}><History items={state.history} /></Modal>}
 		{confirmationDialog}
 	</div>;
 }
-function Table({ state, command, busy, soundLevel, reduced, guided, time }: { state: RoomView; command: (action: RoomAction) => Promise<void>; busy: boolean; soundLevel: number; reduced: boolean; guided: boolean; time: number }): ReactElement {
+function Table({ state, command, busy, soundLevel, reduced, guided }: { state: RoomView; command: (action: RoomAction) => Promise<void>; busy: boolean; soundLevel: number; reduced: boolean; guided: boolean }): ReactElement {
 	const game = state.game!;
 	const theme = themeFor(game.theme);
 	const soundLevelRef = useRef(soundLevel);
@@ -391,6 +403,15 @@ function Table({ state, command, busy, soundLevel, reduced, guided, time }: { st
 	const claimSender = game.seats.find(seat => seat.id === claim?.senderId)?.name ?? "";
 	const claimReceiver = game.seats.find(seat => seat.id === claim?.receiverId)?.name ?? "";
 	const required = game.phase === "initiation" ? game.activeSeatId : claim?.receiverId;
+	// Spectators may ask for an idle player's seat once the prompt is a minute old: one timer per prompt instead of a ticking clock.
+	const promptDeadline = state.promptAt === null ? null : state.promptAt + AFK_AFTER_MS;
+	const [expiredPromptDeadline, setExpiredPromptDeadline] = useState<number | null>(null);
+	useEffect(function () {
+		if (promptDeadline === null) { return undefined; }
+		const timer = window.setTimeout(() => setExpiredPromptDeadline(promptDeadline), Math.max(0, promptDeadline - Date.now()) + 1);
+		return function () { window.clearTimeout(timer); };
+	}, [promptDeadline]);
+	const promptExpired = promptDeadline !== null && expiredPromptDeadline === promptDeadline;
 	const [dismissedTutorials, setDismissedTutorials] = useState<Set<string>>(function () { return new Set(stored("torakka:tutorials:v1").split(",").filter(Boolean)); });
 	const [result, setResult] = useState(false);
 	const [answerFlash, setAnswerFlash] = useState(false);
@@ -556,7 +577,7 @@ function Table({ state, command, busy, soundLevel, reduced, guided, time }: { st
 		{routePaths.length > 0 && <svg className="table-routes" aria-hidden="true"><defs><marker id="route-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="context-stroke" /></marker></defs>{routePaths.map(function (route, index) { const current = index === routePaths.length - 1; return <g key={index} className={`table-routes__segment table-routes__segment--${index % 4}${current ? " table-routes__segment--current" : ""}`}><path className="table-routes__path" d={route.d} markerEnd="url(#route-arrow)" /><circle cx={route.labelX} cy={route.labelY} r="10" /><text x={route.labelX} y={route.labelY + 3}>{index + 1}</text></g>; })}</svg>}
 		<div className={`seats${game.phase !== "ended" ? ` seats--around seats--${orderedSeats.length}` : ""}`}>{orderedSeats.map(function (seat) {
 			const member = state.members.find(m => m.id === seat.personId);
-			const afk = required === seat.id && state.promptAt !== null && time - state.promptAt > 60000;
+			const afk = required === seat.id && promptExpired;
 			const targetable = targetIds.has(seat.id);
 			return <article key={seat.id} data-seat-id={seat.id} className={`seat${required === seat.id && game.phase !== "ended" ? " seat--active" : ""}${!member?.online || seat.removed ? " seat--offline" : ""}${selectedTarget === seat.id ? " seat--selected" : ""}${targetable ? " seat--targetable" : ""}${routeSeatIds.has(seat.id) ? " seat--on-route" : ""}${claim?.senderId === seat.id ? " seat--claim-sender" : ""}${claim?.receiverId === seat.id ? " seat--claim-receiver" : ""}${handoff?.from === seat.id ? " seat--sending" : ""}${handoff?.to === seat.id ? " seat--receiving" : ""}${nextTurnSeat === seat.id ? " seat--next-turn" : ""}${result && resolution?.penaltySeatId === seat.id ? " seat--penalty" : ""}`}>
 				<button type="button" className="seat__target" disabled={!targetable || busy} aria-label={targetable ? FI.actions.choosePlayer(seat.name) : undefined} aria-pressed={selectedTarget === seat.id} onClick={() => setSelectedTarget(seat.id)}>
